@@ -8,8 +8,6 @@ services:
     branch: master
     healthCheckPath: /__auth/login
     envVars:
-      - key: PORT
-        value: "8080"
       - key: SITE_AUTH_REQUIRED
         value: "true"
       - key: SITE_PASSWORD
