@@ -67,6 +67,7 @@ export default function ProxyFrame() {
 				<p
 					class="loader-text"
 					data-restarting={translate('frame.restarting')}
+					data-error={translate('scramjetError.title')}
 				>
 					{translate('frame.loading')}
 				</p>

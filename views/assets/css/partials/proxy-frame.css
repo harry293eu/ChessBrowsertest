@@ -41,6 +41,8 @@
 	font-size: 1.75rem;
 	text-align: center;
 	padding: 0 16px;
+	max-width: calc(100vw - 32px);
+	overflow-wrap: anywhere;
 }
 
 .loader-w {
@@ -52,6 +54,10 @@
 	border-right: 4px solid transparent;
 	box-sizing: border-box;
 	animation: rotation 1s linear infinite;
+}
+
+.loader-error .loader-w {
+	display: none;
 }
 
 .loader .pr-logo {

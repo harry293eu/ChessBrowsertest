@@ -84,6 +84,7 @@ import { ChessAnalyzer } from '../../../src/browser/chess-analyzer.ts';
   let bookmarks = parseBookmarks(read(localStorage, bookmarksKey));
   let restarting = false;
   let restartDismissed = false;
+  let initializationFailed = false;
   const chessAnalyzer = new ChessAnalyzer();
   const restartPrompt = () => setting('HideRestartPrompt') !== true;
 
@@ -145,9 +146,31 @@ import { ChessAnalyzer } from '../../../src/browser/chess-analyzer.ts';
     loader.classList.toggle('loader-restarting', prompt);
     loader.classList.toggle(
       'loader-active',
-      prompt || Boolean(active?.loading)
+      initializationFailed || prompt || Boolean(active?.loading)
     );
   };
+  const showInitializationError = (event) => {
+    initializationFailed = true;
+    const detail = event?.detail ?? window.$invisiScramjetError;
+    const message =
+      detail instanceof Error
+        ? detail.message
+        : typeof detail === 'string'
+          ? detail
+          : '';
+    if (loaderText) {
+      loaderText.textContent = [
+        loaderText.dataset.error,
+        message,
+      ]
+        .filter(Boolean)
+        .join(': ');
+    }
+    loader?.classList.add('loader-error');
+    syncLoader();
+  };
+  window.addEventListener('s-error', showInitializationError, { once: true });
+  if (window.$invisiScramjetError) showInitializationError();
   const syncChip = (tab) => {
     tab.label.textContent = cipherText(titleOf(tab));
     tab.iframe.classList.toggle('proxy-tab-blank', !tab.url);

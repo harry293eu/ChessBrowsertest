@@ -112,6 +112,13 @@ import { createCatchEscapedLinksPlugin } from '../../../src/browser/scramjet-plu
 
   const getSWRoute = () =>
     route(readStorage('HideAds') !== false ? paths.swAds : paths.sw);
+  let startupTimedOut = false;
+  const reportInitializationError = (err) => {
+    if (window.$invisiScramjetError) return;
+    console.error('Scramjet initialization failed', err);
+    window.$invisiScramjetError = err;
+    window.dispatchEvent(new CustomEvent('s-error', { detail: err }));
+  };
 
   const unregisterStaleSWs = async () => {
     const expected = new URL(getSWRoute(), location.origin).pathname;
@@ -493,6 +500,7 @@ import { createCatchEscapedLinksPlugin } from '../../../src/browser/scramjet-plu
         clearTimeout(handshakeTimer);
       }
       console.log('Scramjet controller initialized');
+      if (startupTimedOut) return;
 
       const createFrame = (element, onUrl) =>
         controller.createFrame(element, { plugins: buildFramePlugins(onUrl) });
@@ -512,12 +520,7 @@ import { createCatchEscapedLinksPlugin } from '../../../src/browser/scramjet-plu
       window.$invisiScramjet = { controller, frame, createFrame, ready: true };
       window.dispatchEvent(new Event('s-ready'));
     } catch (err) {
-      console.error(
-        'Scramjet initialization failed',
-        err
-      );
-      window.$invisiScramjetError = err;
-      window.dispatchEvent(new CustomEvent('s-error', { detail: err }));
+      reportInitializationError(err);
     }
   };
 
@@ -527,8 +530,21 @@ import { createCatchEscapedLinksPlugin } from '../../../src/browser/scramjet-plu
     });
   } else {
     fetch(paths.wasm).catch(() => {});
-    window.$invisiScramjetInitializing = initialize().finally(() => {
-      delete window.$invisiScramjetInitializing;
+    let startupTimer;
+    const startupTimeout = new Promise((_, reject) => {
+      startupTimer = setTimeout(() => {
+        startupTimedOut = true;
+        reject(new Error('Proxy startup timed out after 30 seconds'));
+      }, 30_000);
     });
+    window.$invisiScramjetInitializing = Promise.race([
+      initialize(),
+      startupTimeout,
+    ])
+      .catch(reportInitializationError)
+      .finally(() => {
+        clearTimeout(startupTimer);
+        delete window.$invisiScramjetInitializing;
+      });
   }
 })();
