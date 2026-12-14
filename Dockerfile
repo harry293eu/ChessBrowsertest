@@ -41,6 +41,6 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY config.json package.json ./
 COPY private ./private
 EXPOSE 8080 9050 9051
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD wget -q -O /dev/null "http://127.0.0.1:${PORT:-8080}/" || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD wget -q -O /dev/null "http://127.0.0.1:${PORT:-8080}/__auth/login" || exit 1
 # Start Tor in the background (it may take a while to bootstrap), then the server
 CMD ["sh", "-c", "tor & exec node dist/server.js"]

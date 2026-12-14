@@ -6,6 +6,7 @@ services:
     region: oregon
     plan: free
     branch: master
+    healthCheckPath: /__auth/login
     envVars:
       - key: SITE_AUTH_REQUIRED
         value: "true"
