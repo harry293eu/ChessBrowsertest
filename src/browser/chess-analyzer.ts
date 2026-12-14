@@ -354,7 +354,7 @@ export class ChessAnalyzer {
 		this.toggle.setAttribute('aria-label', 'Chess.com Chess Analyzer');
 		this.toggle.setAttribute('aria-expanded', 'false');
 		this.toggle.innerHTML = '<i class="fas fa-chess-knight" aria-hidden="true"></i>';
-		document.getElementById('omnibar')?.append(this.toggle);
+		document.getElementById('pr-sj')?.append(this.toggle);
 
 		this.panel = document.createElement('section');
 		this.panel.id = 'chess-analyzer';
