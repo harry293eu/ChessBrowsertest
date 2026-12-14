@@ -60,6 +60,7 @@
 		"send": "^1.2.1",
 		"solid-js": "^1.9.20",
 		"solid-tippy": "0.2.1",
+		"stockfish": "19.0.2",
 		"tippy.js": "6.3.7",
 		"typescript": "^6.0.3",
 		"utf-8-validate": "^6.1.0",

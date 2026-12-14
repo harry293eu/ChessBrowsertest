@@ -8,6 +8,7 @@ import {
   toggleBookmark,
   webUrl,
 } from '../../../src/browser/tabs.ts';
+import { ChessAnalyzer } from '../../../src/browser/chess-analyzer.ts';
 
 (() => {
   const namespace = values.storageNamespace;
@@ -83,6 +84,7 @@ import {
   let bookmarks = parseBookmarks(read(localStorage, bookmarksKey));
   let restarting = false;
   let restartDismissed = false;
+  const chessAnalyzer = new ChessAnalyzer();
   const restartPrompt = () => setting('HideRestartPrompt') !== true;
 
   const documentOf = (tab) => {
@@ -317,6 +319,7 @@ import {
     syncStrip();
     favBookmarks();
     save();
+    chessAnalyzer.attach(documentOf(tab));
   };
 
   const closeTab = (tab) => {

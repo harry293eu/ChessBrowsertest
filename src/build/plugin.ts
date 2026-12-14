@@ -364,21 +364,30 @@ export function siteBuildPlugin(): Plugin[] {
 										)
 									: rewriteAssetReferences(readText(file));
 					const source =
+						file.target === 'assets/stockfish/stockfish.js'
+							? original
+									.toString()
+									.replace(
+										'stockfish-19-lite-single.wasm',
+										'stockfish.wasm'
+									)
+							: original;
+					const finished =
 						!config.usingSEO && file.kind === 'vendor-script'
 							? obfuscateVendorScript(
 									basename(file.source) === 'scramjet.js'
 										? hideScramjetParams(
-												original.toString(),
+												source.toString(),
 												buildValues.proxyCodecKey
 											)
-										: original.toString(),
+										: source.toString(),
 									file.target
 								)
-							: original;
+							: source;
 					this.emitFile({
 						type: 'asset',
 						fileName: file.target,
-						source,
+						source: finished,
 					});
 					if (
 						!development &&

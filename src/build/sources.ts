@@ -55,6 +55,15 @@ const vendorDirs: [
 			'controller.sw.js': 'controller3.sw.js',
 		},
 	],
+	[
+		'assets/stockfish',
+		modulePath('stockfish/bin'),
+		['stockfish-19-lite-single.js', 'stockfish-19-lite-single.wasm'],
+		{
+			'stockfish-19-lite-single.js': 'stockfish.js',
+			'stockfish-19-lite-single.wasm': 'stockfish.wasm',
+		},
+	],
 ];
 
 const clientScript = (name: string): SiteFile => ({
@@ -103,7 +112,10 @@ export function siteFiles(): SiteFile[] {
 			}
 			if (!stats.isFile()) continue;
 			const name = renames?.[file] ?? file;
-			const target = outDir + alias(name.replace(/\.ts$/, '.js'));
+			const target =
+				outDir + (outDir === 'assets/stockfish/'
+					? name.replace(/\.ts$/, '.js')
+					: alias(name.replace(/\.ts$/, '.js')));
 			if (claimed.has(target)) continue;
 			let kind: SiteFile['kind'] = 'copy';
 			if (!fromViews && /\.(?:m?js|cjs)$/.test(file))
