@@ -1,10 +1,12 @@
 import { route } from '../site.ts';
 import {
+	confidentPremove,
 	evaluationForWhite,
 	chessComClockSide,
 	chessComSquare,
 	fenFromSquares,
 	formatEvaluation,
+	isConfidentMove,
 	moveToSquares,
 	normalizeFen,
 	parseUciInfo,
@@ -15,6 +17,7 @@ import {
 } from './chess.ts';
 
 type ObserverRoot = Document | ShadowRoot;
+type AutoMoveMode = 'off' | 'always' | 'confident';
 
 interface DetectedBoard {
 	board: HTMLElement;
@@ -476,6 +479,8 @@ export class ChessAnalyzer {
 	private readonly variations: HTMLElement;
 	private readonly fenInput: HTMLInputElement;
 	private readonly depth: HTMLSelectElement;
+	private readonly autoMoveMode: HTMLSelectElement;
+	private readonly premove: HTMLInputElement;
 	private readonly bar: HTMLElement;
 	private readonly arrowLayer: HTMLElement;
 	private readonly observer: MutationObserver;
@@ -489,6 +494,17 @@ export class ChessAnalyzer {
 	private previousFen: string | null = null;
 	private variationsMap = new Map<number, EngineVariation>();
 	private analysisTimer = 0;
+	private handshakeTimer = 0;
+	private analysisWatchdog = 0;
+	private recoveryTimer = 0;
+	private recoveryAttempts = 0;
+	private searchActive = false;
+	private lastPrincipalDepth = 0;
+	private stableBestMove = '';
+	private stableBestDepths = 0;
+	private stableReplyMove = '';
+	private stableReplyDepths = 0;
+	private autoActionFen = '';
 	private pollTimer = 0;
 	private observedRoots = new Set<ObserverRoot>();
 	private open = false;
@@ -538,6 +554,18 @@ export class ChessAnalyzer {
 					</label>
 					<button type="button" id="chess-analyzer-start">Start</button>
 					<button type="button" id="chess-analyzer-stop">Stop</button>
+					<button type="button" id="chess-analyzer-restart">Restart</button>
+				</div>
+				<div class="chess-analyzer-automation">
+					<label class="chess-analyzer-auto-mode">Auto-move
+						<select id="chess-analyzer-auto-mode">
+							<option value="off">Off</option>
+							<option value="always">Always</option>
+							<option value="confident">Only when confident</option>
+						</select>
+					</label>
+					<label><input id="chess-analyzer-premove" type="checkbox" disabled> Queue confident premove</label>
+					<small>Confident mode needs 3 stable depths and a 1.00-pawn lead. Premoves always need all 3 lines to agree on your reply.</small>
 				</div>
 				<label class="chess-analyzer-fen-label" for="chess-analyzer-fen">FEN</label>
 				<div class="chess-analyzer-fen-row">
@@ -563,6 +591,10 @@ export class ChessAnalyzer {
 		)!;
 		this.fenInput = this.panel.querySelector('#chess-analyzer-fen')!;
 		this.depth = this.panel.querySelector('#chess-analyzer-depth')!;
+		this.autoMoveMode = this.panel.querySelector(
+			'#chess-analyzer-auto-mode'
+		)!;
+		this.premove = this.panel.querySelector('#chess-analyzer-premove')!;
 		this.bar = this.panel.querySelector('.chess-evaluation-bar span')!;
 		this.arrowLayer = document.createElement('div');
 		this.arrowLayer.id = 'chess-analyzer-arrows';
@@ -581,6 +613,9 @@ export class ChessAnalyzer {
 			.querySelector('#chess-analyzer-stop')
 			?.addEventListener('click', () => this.stop());
 		this.panel
+			.querySelector('#chess-analyzer-restart')
+			?.addEventListener('click', () => this.restartEngine());
+		this.panel
 			.querySelector('#chess-analyzer-copy')
 			?.addEventListener('click', () => this.copyFen());
 		this.panel
@@ -592,6 +627,12 @@ export class ChessAnalyzer {
 				this.manual = false;
 				this.inspect();
 			});
+		this.autoMoveMode.addEventListener('change', () => {
+			this.premove.disabled = this.autoMoveMode.value === 'off';
+		});
+		this.depth.addEventListener('change', () => {
+			if (this.enabled) this.runAnalysis();
+		});
 		this.makeDraggable();
 		this.pollTimer = window.setInterval(() => this.inspect(), 350);
 	}
@@ -600,8 +641,27 @@ export class ChessAnalyzer {
 		this.observer.disconnect();
 		this.observedRoots.clear();
 		this.document = document;
+		window.clearTimeout(this.analysisTimer);
+		window.clearTimeout(this.analysisWatchdog);
+		if (this.searchActive) {
+			try {
+				this.worker?.postMessage('stop');
+			} catch (error) {
+				this.recoverEngine(
+					`could not stop old position: ${this.errorText(error)}`
+				);
+			}
+		}
+		this.analysisTimer = 0;
+		this.analysisWatchdog = 0;
+		this.manual = false;
+		this.currentFen = '';
 		this.previousFen = null;
 		this.board = null;
+		this.autoActionFen = '';
+		this.searchActive = false;
+		this.variationsMap.clear();
+		this.resetMoveStability();
 		this.clearArrows();
 		if (document) this.observe(document);
 		this.inspect();
@@ -609,6 +669,8 @@ export class ChessAnalyzer {
 
 	start(): void {
 		this.enabled = true;
+		window.clearTimeout(this.recoveryTimer);
+		this.recoveryTimer = 0;
 		this.ensureEngine();
 		if (this.ready) this.runAnalysis();
 	}
@@ -616,8 +678,35 @@ export class ChessAnalyzer {
 	stop(): void {
 		this.enabled = false;
 		window.clearTimeout(this.analysisTimer);
-		this.worker?.postMessage('stop');
+		window.clearTimeout(this.analysisWatchdog);
+		this.searchActive = false;
+		try {
+			this.worker?.postMessage('stop');
+		} catch (error) {
+			this.recoverEngine(`stop failed: ${this.errorText(error)}`);
+		}
 		this.status.textContent = 'Stopped';
+	}
+
+	private restartEngine(): void {
+		this.enabled = true;
+		window.clearTimeout(this.recoveryTimer);
+		window.clearTimeout(this.handshakeTimer);
+		window.clearTimeout(this.analysisTimer);
+		window.clearTimeout(this.analysisWatchdog);
+		this.recoveryTimer = 0;
+		this.handshakeTimer = 0;
+		this.analysisTimer = 0;
+		this.analysisWatchdog = 0;
+		this.searchActive = false;
+		this.ready = false;
+		const worker = this.worker;
+		this.worker = null;
+		worker?.terminate();
+		this.variationsMap.clear();
+		this.resetMoveStability();
+		this.status.textContent = 'Restarting Stockfish';
+		this.ensureEngine();
 	}
 
 	private setOpen(open: boolean): void {
@@ -636,59 +725,349 @@ export class ChessAnalyzer {
 	private ensureEngine(): void {
 		if (this.worker) return;
 		this.status.textContent = 'Starting Stockfish';
+		let worker: Worker;
 		try {
-			this.worker = new Worker(route('assets/stockfish/stockfish.js'));
+			worker = new Worker(route('assets/stockfish/stockfish.js'));
 		} catch (error) {
 			this.status.textContent = `Engine failed: ${this.errorText(error)}`;
+			this.scheduleEngineRecovery();
 			return;
 		}
-		this.worker.addEventListener('message', (event) =>
-			this.onEngineMessage(String(event.data))
-		);
-		this.worker.addEventListener('error', (event) => {
-			this.ready = false;
-			this.status.textContent = `Engine error: ${event.message || 'worker failed'}`;
+		this.worker = worker;
+		worker.addEventListener('message', (event) => {
+			if (this.worker === worker)
+				this.onEngineMessage(String(event.data));
 		});
-		this.worker.postMessage('uci');
-		this.worker.postMessage('setoption name MultiPV value 3');
-		this.worker.postMessage('setoption name Hash value 64');
-		this.worker.postMessage('isready');
+		worker.addEventListener('error', (event) => {
+			this.recoverEngine(
+				`worker error: ${event.message || 'unknown error'}`,
+				worker
+			);
+		});
+		worker.addEventListener('messageerror', () =>
+			this.recoverEngine('invalid worker message', worker)
+		);
+		this.handshakeTimer = window.setTimeout(() => {
+			if (this.worker === worker && !this.ready)
+				this.recoverEngine('engine startup timed out', worker);
+		}, 15000);
+		try {
+			worker.postMessage('uci');
+		} catch (error) {
+			this.recoverEngine(
+				`engine startup failed: ${this.errorText(error)}`,
+				worker
+			);
+		}
 	}
 
 	private onEngineMessage(line: string): void {
+		if (line === 'uciok') {
+			try {
+				this.worker?.postMessage('setoption name MultiPV value 3');
+				this.worker?.postMessage('setoption name Hash value 64');
+				this.worker?.postMessage('isready');
+			} catch (error) {
+				this.recoverEngine(
+					`engine setup failed: ${this.errorText(error)}`
+				);
+			}
+			return;
+		}
 		if (line === 'readyok') {
+			window.clearTimeout(this.handshakeTimer);
+			this.handshakeTimer = 0;
 			this.ready = true;
+			this.recoveryAttempts = 0;
 			this.status.textContent = 'Stockfish ready';
 			if (this.enabled) this.runAnalysis();
 			return;
 		}
 		if (line.startsWith('info ')) {
+			if (!this.searchActive) return;
 			const variation = parseUciInfo(line);
 			if (variation) {
 				this.variationsMap.set(variation.multipv, variation);
+				this.updateMoveStability(variation);
 				this.renderAnalysis();
 			}
 			return;
 		}
 		if (line.startsWith('bestmove ')) {
+			if (!this.searchActive) return;
+			window.clearTimeout(this.analysisWatchdog);
+			this.analysisWatchdog = 0;
+			this.searchActive = false;
+			const move = line.split(/\s+/)[1];
+			if (!move || move === '(none)') {
+				this.status.textContent = 'No legal move in this position';
+				return;
+			}
+			const variations = [...this.variationsMap.values()].sort(
+				(a, b) => a.multipv - b.multipv
+			);
 			this.status.textContent = this.enabled
 				? 'Analysis complete'
 				: 'Stopped';
 			this.renderAnalysis();
+			if (this.enabled) this.tryAutoMove(variations, move);
 		}
 	}
 
 	private runAnalysis(): void {
-		if (!this.ready || !this.enabled || !this.currentFen) return;
+		if (!this.ready || !this.enabled) return;
+		if (!this.currentFen) {
+			this.status.textContent = 'Waiting for a board or valid FEN';
+			return;
+		}
 		window.clearTimeout(this.analysisTimer);
-		this.worker?.postMessage('stop');
+		window.clearTimeout(this.analysisWatchdog);
+		this.searchActive = false;
+		try {
+			this.worker?.postMessage('stop');
+		} catch (error) {
+			this.recoverEngine(
+				`could not stop previous search: ${this.errorText(error)}`
+			);
+			return;
+		}
 		this.variationsMap.clear();
+		this.resetMoveStability();
 		this.status.textContent = 'Analyzing';
+		const fen = this.currentFen;
+		const depth = Number(this.depth.value);
 		this.analysisTimer = window.setTimeout(() => {
-			if (!this.worker || !this.enabled) return;
-			this.worker.postMessage(`position fen ${this.currentFen}`);
-			this.worker.postMessage(`go depth ${this.depth.value}`);
+			const worker = this.worker;
+			if (!worker || !this.enabled) return;
+			if (fen !== this.currentFen && !this.manual) {
+				this.runAnalysis();
+				return;
+			}
+			this.searchActive = true;
+			try {
+				worker.postMessage(`position fen ${fen}`);
+				worker.postMessage(`go depth ${depth}`);
+			} catch (error) {
+				this.recoverEngine(
+					`analysis failed: ${this.errorText(error)}`,
+					worker
+				);
+				return;
+			}
+			this.analysisWatchdog = window.setTimeout(
+				() => this.recoverEngine('analysis timed out', worker),
+				Math.max(30000, Math.min(90000, depth * 3000))
+			);
 		}, 80);
+	}
+
+	private recoverEngine(
+		reason: string,
+		worker: Worker | null = this.worker
+	): void {
+		if (worker !== this.worker) return;
+		window.clearTimeout(this.handshakeTimer);
+		window.clearTimeout(this.analysisTimer);
+		window.clearTimeout(this.analysisWatchdog);
+		this.handshakeTimer = 0;
+		this.analysisTimer = 0;
+		this.analysisWatchdog = 0;
+		this.searchActive = false;
+		this.ready = false;
+		this.worker = null;
+		worker?.terminate();
+		this.variationsMap.clear();
+		this.renderAnalysis();
+		this.status.textContent = `Stockfish stopped: ${reason}`;
+		this.scheduleEngineRecovery();
+	}
+
+	private scheduleEngineRecovery(): void {
+		if (!this.enabled || this.recoveryTimer) return;
+		const delay = Math.min(
+			8000,
+			1000 * 2 ** Math.min(this.recoveryAttempts, 3)
+		);
+		this.recoveryAttempts++;
+		this.status.textContent = `Restarting Stockfish in ${Math.ceil(delay / 1000)}s`;
+		this.recoveryTimer = window.setTimeout(() => {
+			this.recoveryTimer = 0;
+			if (this.enabled) this.ensureEngine();
+		}, delay);
+	}
+
+	private resetMoveStability(): void {
+		this.lastPrincipalDepth = 0;
+		this.stableBestMove = '';
+		this.stableBestDepths = 0;
+		this.stableReplyMove = '';
+		this.stableReplyDepths = 0;
+	}
+
+	private updateMoveStability(variation: EngineVariation): void {
+		if (
+			variation.multipv !== 1 ||
+			variation.depth <= this.lastPrincipalDepth
+		)
+			return;
+		this.lastPrincipalDepth = variation.depth;
+		const bestMove = variation.pv[0] ?? '';
+		const replyMove = variation.pv[1] ?? '';
+		if (bestMove && bestMove === this.stableBestMove) {
+			this.stableBestDepths++;
+		} else {
+			this.stableBestMove = bestMove;
+			this.stableBestDepths = bestMove ? 1 : 0;
+		}
+		if (replyMove && replyMove === this.stableReplyMove) {
+			this.stableReplyDepths++;
+		} else {
+			this.stableReplyMove = replyMove;
+			this.stableReplyDepths = replyMove ? 1 : 0;
+		}
+	}
+
+	private tryAutoMove(
+		variations: EngineVariation[],
+		engineMove: string
+	): void {
+		const mode = this.autoMoveMode.value as AutoMoveMode;
+		if (mode === 'off' || this.manual || !this.board) return;
+		const best = variations[0];
+		if (!best || best.pv[0] !== engineMove) return;
+		const sideToMove = this.currentFen.split(/\s+/)[1] as ChessSide;
+		const playerSide: ChessSide =
+			this.board.orientation === 'white' ? 'w' : 'b';
+		const depth = Number(this.depth.value);
+		let move: string | null = null;
+		let status = '';
+
+		if (sideToMove === playerSide) {
+			if (
+				mode === 'confident' &&
+				!isConfidentMove(variations, this.stableBestDepths, depth)
+			) {
+				this.status.textContent =
+					'Auto-move skipped: confidence is too low';
+				return;
+			}
+			move = engineMove;
+			status = 'Auto-move sent; verify it on the board';
+		} else {
+			if (!this.premove.checked) return;
+			move = confidentPremove(variations, this.stableReplyDepths, depth);
+			if (!move) {
+				this.status.textContent =
+					'Premove skipped: principal lines disagree';
+				return;
+			}
+			const replySource = move.slice(0, 2);
+			const enPassant = this.currentFen.split(/\s+/)[3];
+			const capturesReplySource = variations.slice(0, 3).some((line) => {
+				const opponentMove = moveToSquares(line.pv[0] ?? '');
+				if (!opponentMove) return false;
+				if (opponentMove[1] === replySource) return true;
+				const opponentPiece = this.board?.squares.find(
+					(item) => item.square === opponentMove[0]
+				)?.piece;
+				return (
+					opponentPiece?.[1]?.toLowerCase() === 'p' &&
+					enPassant === opponentMove[1] &&
+					opponentMove[0][0] !== opponentMove[1][0] &&
+					`${opponentMove[1][0]}${opponentMove[0][1]}` === replySource
+				);
+			});
+			if (capturesReplySource) {
+				this.status.textContent =
+					'Premove skipped: the reply piece may be captured';
+				return;
+			}
+			status = 'Premove sent; verify it on the board';
+		}
+
+		if (this.autoActionFen === this.currentFen) return;
+		if (move.length !== 4) {
+			this.status.textContent =
+				'Auto-move skipped: promotion needs a choice';
+			return;
+		}
+		const squares = moveToSquares(move);
+		if (!squares) {
+			this.status.textContent = 'Auto-move skipped: invalid engine move';
+			return;
+		}
+		const piece = this.board.squares.find(
+			(item) => item.square === squares[0]
+		)?.piece;
+		if (piece?.[0]?.toLowerCase() !== playerSide) {
+			this.status.textContent =
+				'Auto-move skipped: source piece not found';
+			return;
+		}
+		if (this.dispatchBoardMove(squares[0], squares[1])) {
+			this.autoActionFen = this.currentFen;
+			this.status.textContent = status;
+		}
+	}
+
+	private dispatchBoardMove(from: string, to: string): boolean {
+		if (!this.board) return false;
+		const board = this.board.board;
+		const document = board.ownerDocument;
+		const view = document.defaultView;
+		if (!view) {
+			this.status.textContent = 'Auto-move unavailable in this frame';
+			return false;
+		}
+		const rect = board.getBoundingClientRect();
+		const start = squarePoint(from, rect, this.board.orientation);
+		const end = squarePoint(to, rect, this.board.orientation);
+		const source = document.elementFromPoint(...start) ?? board;
+		const destination = document.elementFromPoint(...end) ?? board;
+		try {
+			if (typeof view.PointerEvent === 'function') {
+				const pointerEvent = (
+					type: string,
+					point: [number, number],
+					buttons: number
+				) =>
+					new view.PointerEvent(type, {
+						bubbles: true,
+						cancelable: true,
+						composed: true,
+						pointerId: 1,
+						pointerType: 'mouse',
+						isPrimary: true,
+						buttons,
+						clientX: point[0],
+						clientY: point[1],
+					});
+				source.dispatchEvent(pointerEvent('pointerdown', start, 1));
+				destination.dispatchEvent(pointerEvent('pointermove', end, 1));
+				destination.dispatchEvent(pointerEvent('pointerup', end, 0));
+			} else {
+				const mouseEvent = (
+					type: string,
+					point: [number, number],
+					buttons: number
+				) =>
+					new view.MouseEvent(type, {
+						bubbles: true,
+						cancelable: true,
+						button: 0,
+						buttons,
+						clientX: point[0],
+						clientY: point[1],
+					});
+				source.dispatchEvent(mouseEvent('mousedown', start, 1));
+				destination.dispatchEvent(mouseEvent('mousemove', end, 1));
+				destination.dispatchEvent(mouseEvent('mouseup', end, 0));
+			}
+		} catch (error) {
+			this.status.textContent = `Auto-move failed: ${this.errorText(error)}`;
+			return false;
+		}
+		return true;
 	}
 
 	private inspect(): void {

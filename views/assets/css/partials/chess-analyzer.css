@@ -148,6 +148,44 @@
 	gap: 7px;
 }
 
+.chess-analyzer-automation {
+	display: grid;
+	gap: 6px;
+	padding: 8px;
+	border: 1px solid #3a4657;
+	border-radius: 6px;
+	background: #182230;
+}
+
+.chess-analyzer-automation label {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	font-size: 11px;
+}
+
+.chess-analyzer-automation .chess-analyzer-auto-mode {
+	display: grid;
+	grid-template-columns: 72px minmax(0, 1fr);
+}
+
+.chess-analyzer-auto-mode select {
+	min-width: 0;
+}
+
+.chess-analyzer-automation input[type="checkbox"] {
+	width: 14px;
+	height: 14px;
+	margin: 0;
+	accent-color: #79c267;
+}
+
+.chess-analyzer-automation small {
+	color: #95a3b8;
+	font-size: 10px;
+	line-height: 1.35;
+}
+
 .chess-analyzer-controls {
 	align-items: end;
 }

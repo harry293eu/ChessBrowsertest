@@ -169,3 +169,42 @@ export function chessComClockSide(
 	if (orientation === 'black') return isBottomClock ? 'b' : 'w';
 	return isBottomClock ? 'w' : 'b';
 }
+
+export function isConfidentMove(
+	variations: EngineVariation[],
+	stableDepths: number,
+	minimumDepth: number
+): boolean {
+	const [best, alternative] = variations;
+	return Boolean(
+		best &&
+			alternative &&
+			stableDepths >= 3 &&
+			best.depth >= minimumDepth &&
+			alternative.depth >= minimumDepth &&
+			best.score !== null &&
+			alternative.score !== null &&
+			best.mate === null &&
+			alternative.mate === null &&
+			best.score - alternative.score >= 100 &&
+			moveToSquares(best.pv[0])
+	);
+}
+
+export function confidentPremove(
+	variations: EngineVariation[],
+	stableDepths: number,
+	minimumDepth: number
+): string | null {
+	const lines = variations.slice(0, 3);
+	const reply = lines[0]?.pv[1];
+	if (
+		stableDepths < 3 ||
+		lines.length !== 3 ||
+		!reply ||
+		!moveToSquares(reply) ||
+		lines.some((line) => line.depth < minimumDepth || line.pv[1] !== reply)
+	)
+		return null;
+	return reply;
+}

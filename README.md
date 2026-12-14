@@ -100,6 +100,10 @@ docker run -d -p 8080:8080 --name invisiproxy invisiproxy
 
 `FINALWISP_VERSION` (build arg) pins the Wisp server version, `PORT` changes the site's port, and `docker stop` waits 35 s so open Wisp sessions drain first. For the nginx + pm2 layout instead of a container, see [FINALWISP.md](FINALWISP.md).
 
+### Private Render deployment
+
+The included `render.yaml` deploys this repository as a Docker web service on Render's free plan. Create a Blueprint from your GitHub repository and set `SITE_PASSWORD` when prompted to a long, unique password (at least 16 characters); Render generates the session-signing secret. The password gate protects normal requests and WebSocket connections. Keep the service private to people you trust: this is a web proxy, and the free plan may sleep or impose usage limits.
+
 ### GitHub Codespaces
 
 <details><summary>Setup Instructions</summary>

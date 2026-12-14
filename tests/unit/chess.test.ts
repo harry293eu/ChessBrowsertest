@@ -3,8 +3,10 @@ import { describe, test } from 'node:test';
 import {
 	chessComClockSide,
 	chessComSquare,
+	confidentPremove,
 	fenFromSquares,
 	formatEvaluation,
+	isConfidentMove,
 	isValidFen,
 	moveToSquares,
 	normalizeFen,
@@ -75,5 +77,37 @@ describe('Chess analyzer helpers', () => {
 		assert.equal(chessComClockSide(false, 'white'), 'b');
 		assert.equal(chessComClockSide(true, 'black'), 'b');
 		assert.equal(chessComClockSide(false, 'black'), 'w');
+	});
+
+	test('requires a stable, clearly superior move before auto-moving', () => {
+		const variations = [
+			{ multipv: 1, depth: 12, score: 85, mate: null, pv: ['e2e4'] },
+			{ multipv: 2, depth: 12, score: -20, mate: null, pv: ['d2d4'] },
+		];
+		assert.equal(isConfidentMove(variations, 3, 12), true);
+		assert.equal(isConfidentMove(variations, 2, 12), false);
+		assert.equal(isConfidentMove(variations, 3, 16), false);
+		assert.equal(
+			isConfidentMove(
+				[variations[0], { ...variations[1], score: 10 }],
+				3,
+				12
+			),
+			false
+		);
+	});
+
+	test('permits a premove only when all principal lines agree on the reply', () => {
+		const variations = [1, 2, 3].map((multipv) => ({
+			multipv,
+			depth: 12,
+			score: 0,
+			mate: null,
+			pv: [multipv === 1 ? 'e7e5' : 'd7d5', 'g1f3'],
+		}));
+		assert.equal(confidentPremove(variations, 3, 12), 'g1f3');
+		assert.equal(confidentPremove(variations, 2, 12), null);
+		variations[2].pv[1] = 'c2c4';
+		assert.equal(confidentPremove(variations, 3, 12), null);
 	});
 });

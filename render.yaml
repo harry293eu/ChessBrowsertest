@@ -1,8 +1,15 @@
 services:
   - type: web
     runtime: docker
-    name: invisi-lts
-    repo: https://github.com/InvisiProxy/InvisiProxyLTS
+    name: chessbrowsertest
+    repo: https://github.com/harry293eu/ChessBrowsertest
     region: oregon
     plan: free
     branch: master
+    envVars:
+      - key: SITE_AUTH_REQUIRED
+        value: "true"
+      - key: SITE_PASSWORD
+        sync: false
+      - key: SITE_AUTH_SECRET
+        generateValue: true

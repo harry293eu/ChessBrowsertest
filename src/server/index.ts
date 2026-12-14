@@ -10,6 +10,7 @@ import {
 } from './finalwisp.ts';
 import { startDlpcc, withDlpcc } from './dlpcc.ts';
 import { createSiteHandler } from './handler.ts';
+import { createPasswordGate } from './password-gate.ts';
 import { fromOwnSite, wispRegion } from './wisp.ts';
 
 // manageWisp (default): this process runs the finalwisp instances. The
@@ -20,9 +21,18 @@ const wisps: FinalwispInstances = manageWisp
 	: new Map();
 
 let relay: Relay | null = null;
-const server = createServer(withDlpcc(() => relay, createSiteHandler())).on(
+const passwordGate = createPasswordGate(
+	withDlpcc(() => relay, createSiteHandler())
+);
+const server = createServer(passwordGate.handler).on(
 	'upgrade',
 	(req, socket, head) => {
+		if (!passwordGate.isAuthenticated(req)) {
+			socket.end(
+				'HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'
+			);
+			return;
+		}
 		const region = wispRegion(req.url);
 		if (socket instanceof Socket && region !== null && fromOwnSite(req)) {
 			const wisp = wisps.get(region);
