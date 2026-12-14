@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
+	chessComClockSide,
+	chessComSquare,
 	fenFromSquares,
 	formatEvaluation,
 	isValidFen,
@@ -60,5 +62,18 @@ describe('Chess analyzer helpers', () => {
 	test('converts UCI moves into board squares', () => {
 		assert.deepEqual(moveToSquares('e2e4'), ['e2', 'e4']);
 		assert.equal(moveToSquares('not-a-move'), null);
+	});
+
+	test('converts Chess.com square classes into algebraic squares', () => {
+		assert.equal(chessComSquare('square-54'), 'e4');
+		assert.equal(chessComSquare('square-18'), 'a8');
+		assert.equal(chessComSquare('square-99'), null);
+	});
+
+	test('detects the side to move from the active Chess.com clock', () => {
+		assert.equal(chessComClockSide(true, 'white'), 'w');
+		assert.equal(chessComClockSide(false, 'white'), 'b');
+		assert.equal(chessComClockSide(true, 'black'), 'b');
+		assert.equal(chessComClockSide(false, 'black'), 'w');
 	});
 });

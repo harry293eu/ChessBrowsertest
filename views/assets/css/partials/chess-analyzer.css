@@ -1,5 +1,13 @@
 #chess-analyzer-toggle {
+	min-width: 62px !important;
+	padding: 0 8px !important;
+	border: 1px solid #536176 !important;
+	border-radius: 6px !important;
+	background: #202b39 !important;
 	color: #dfe5ee;
+	font-size: 12px !important;
+	font-weight: 600 !important;
+	white-space: nowrap;
 }
 
 .chess-analyzer {

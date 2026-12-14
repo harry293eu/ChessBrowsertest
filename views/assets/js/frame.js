@@ -267,7 +267,10 @@ import { ChessAnalyzer } from '../../../src/browser/chess-analyzer.ts';
     iframe.title = values.usingSEO ? tabList.dataset.untitled : randomTitle();
     const tab = { iframe, url, started: false, loading: false, errors: 0 };
     tab.frame = bundle.createFrame(iframe, (href) => onUrl(tab, href));
-    iframe.addEventListener('load', () => watch(tab));
+    iframe.addEventListener('load', () => {
+      watch(tab);
+      if (tab === active) chessAnalyzer.attach(documentOf(tab));
+    });
     applySandbox(iframe);
     tab.chip = document.createElement('div');
     tab.chip.className = 'tab-chip';

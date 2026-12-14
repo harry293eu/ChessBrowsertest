@@ -1,9 +1,10 @@
 import { route } from '../site.ts';
 import {
 	evaluationForWhite,
+	chessComClockSide,
+	chessComSquare,
 	fenFromSquares,
 	formatEvaluation,
-	isValidFen,
 	moveToSquares,
 	normalizeFen,
 	parseUciInfo,
@@ -18,6 +19,8 @@ type ObserverRoot = Document | ShadowRoot;
 interface DetectedBoard {
 	board: HTMLElement;
 	orientation: ChessOrientation;
+	offsetX: number;
+	offsetY: number;
 	squares: ChessSquare[];
 	side: ChessSide;
 	castling: string;
@@ -28,19 +31,56 @@ interface DetectedBoard {
 	signature: string;
 }
 
-const boardSelectors =
-	'chess-board, wc-chess-board, [data-board], [data-chessboard], .board';
-const pieceSelectors = '.piece, [data-piece], [data-square]';
 const variationColors = ['#79c267', '#e4b95f', '#79a9d8'];
+
+function hasClassToken(element: Element, name: string): boolean {
+	return (element.getAttribute('class') ?? '').split(/\s+/).includes(name);
+}
+
+function isBoardCandidate(element: Element): boolean {
+	const tag = element.tagName.toLowerCase();
+	return (
+		tag === 'chess-board' ||
+		tag === 'wc-chess-board' ||
+		element.hasAttribute('data-board') ||
+		element.hasAttribute('data-chessboard') ||
+		hasClassToken(element, 'board')
+	);
+}
+
+function isPieceElement(element: Element): boolean {
+	return (
+		hasClassToken(element, 'piece') ||
+		element.hasAttribute('data-piece') ||
+		element.hasAttribute('data-square')
+	);
+}
 
 function rootsOf(document: Document): ObserverRoot[] {
 	const roots: ObserverRoot[] = [document];
+	const documents = [document];
+	const seenDocuments = new Set<Document>(documents);
 	const queue = [...document.querySelectorAll('*')];
 	while (queue.length) {
 		const element = queue.shift();
-		if (!element?.shadowRoot) continue;
-		roots.push(element.shadowRoot);
-		queue.push(...element.shadowRoot.querySelectorAll('*'));
+		if (!element) continue;
+		if (element.shadowRoot) {
+			roots.push(element.shadowRoot);
+			queue.push(...element.shadowRoot.querySelectorAll('*'));
+		}
+		if (element.tagName === 'IFRAME') {
+			try {
+				const child = (element as HTMLIFrameElement).contentDocument;
+				if (child && !seenDocuments.has(child)) {
+					seenDocuments.add(child);
+					documents.push(child);
+					roots.push(child);
+					queue.push(...child.querySelectorAll('*'));
+				}
+			} catch {
+				// Cross-origin embedded documents are not inspectable.
+			}
+		}
 	}
 	return roots;
 }
@@ -68,6 +108,57 @@ function sideFromText(value: string | null): ChessSide | null {
 	return null;
 }
 
+function chessComTurn(
+	elements: Element[],
+	board: HTMLElement,
+	orientation: ChessOrientation
+): ChessSide | null {
+	const boardRect = board.getBoundingClientRect();
+	const boardCenterX = boardRect.left + boardRect.width / 2;
+	const boardCenterY = boardRect.top + boardRect.height / 2;
+	const activeClock = elements
+		.filter(
+			(element) =>
+				element.ownerDocument === board.ownerDocument &&
+				hasClassToken(element, 'clock-player-turn')
+		)
+		.sort((a, b) => {
+			const rectA = a.getBoundingClientRect();
+			const rectB = b.getBoundingClientRect();
+			return (
+				Math.hypot(
+					rectA.left + rectA.width / 2 - boardCenterX,
+					rectA.top + rectA.height / 2 - boardCenterY
+				) -
+				Math.hypot(
+					rectB.left + rectB.width / 2 - boardCenterX,
+					rectB.top + rectB.height / 2 - boardCenterY
+				)
+			);
+		})[0];
+	if (!activeClock) return null;
+
+	let isBottomClock = false;
+	let ancestor: Element | null = activeClock;
+	while (ancestor) {
+		if (hasClassToken(ancestor, 'clock-bottom')) {
+			isBottomClock = true;
+			break;
+		}
+		const parentElement: Element | null = ancestor.parentElement;
+		if (parentElement) {
+			ancestor = parentElement;
+			continue;
+		}
+		const root = ancestor.getRootNode();
+		ancestor =
+			root.nodeType === 11 && 'host' in root
+				? (root as ShadowRoot).host
+				: null;
+	}
+	return chessComClockSide(isBottomClock, orientation);
+}
+
 function pieceCode(element: Element): string | null {
 	const rawValue =
 		element.getAttribute('data-piece') ??
@@ -80,30 +171,41 @@ function pieceCode(element: Element): string | null {
 	const colorMatch = /\b(white|black)\b/.exec(normalized);
 	const shortColor = /\b(w|b)\b/.exec(normalized)?.[1];
 	const color =
-		colorMatch?.[1] ?? (shortColor === 'w' ? 'white' : shortColor === 'b' ? 'black' : null);
-	const type = /\b(pawn|knight|bishop|rook|queen|king)\b/.exec(normalized)?.[1];
+		colorMatch?.[1] ??
+		(shortColor === 'w' ? 'white' : shortColor === 'b' ? 'black' : null);
+	const type = /\b(pawn|knight|bishop|rook|queen|king)\b/.exec(
+		normalized
+	)?.[1];
 	if (!color || !type) return null;
-	const piece = { pawn: 'P', knight: 'N', bishop: 'B', rook: 'R', queen: 'Q', king: 'K' }[
-		type
-	];
+	const piece = {
+		pawn: 'P',
+		knight: 'N',
+		bishop: 'B',
+		rook: 'R',
+		queen: 'Q',
+		king: 'K',
+	}[type];
 	return `${color === 'white' ? 'w' : 'b'}${piece}`.toUpperCase();
 }
 
 function squareOf(element: Element): string | null {
 	const direct = element.getAttribute('data-square')?.trim().toLowerCase();
 	if (/^[a-h][1-8]$/.test(direct ?? '')) return direct ?? null;
-	const numeric =
+	const explicit =
 		element.getAttribute('data-square-id') ??
-		element.getAttribute('data-square-number') ??
-		/\bsquare-(\d{2})\b/.exec(element.className)?.[1];
-	if (!numeric || !/^\d{2}$/.test(numeric)) return null;
-	const file = Number(numeric[0]);
-	const rank = Number(numeric[1]);
-	if (file < 1 || file > 8 || rank < 1 || rank > 8) return null;
-	return `${'abcdefgh'[file - 1]}${rank}`;
+		element.getAttribute('data-square-number');
+	if (explicit && /^[1-8]{2}$/.test(explicit))
+		return chessComSquare(`square-${explicit}`);
+	const classes = (element.getAttribute('class') ?? '').split(/\s+/);
+	return chessComSquare(
+		classes.find((name) => /^square-\d{2}$/.test(name)) ?? ''
+	);
 }
 
-function orientationOf(board: HTMLElement, elements: Element[]): ChessOrientation {
+function orientationOf(
+	board: HTMLElement,
+	elements: Element[]
+): ChessOrientation {
 	const values = [
 		board.getAttribute('data-orientation'),
 		board.getAttribute('data-board-orientation'),
@@ -112,7 +214,7 @@ function orientationOf(board: HTMLElement, elements: Element[]): ChessOrientatio
 	];
 	if (values.some((value) => /^black$/i.test(value ?? ''))) return 'black';
 	if (
-		board.classList.contains('flipped') ||
+		hasClassToken(board, 'flipped') ||
 		board.getAttribute('aria-label')?.toLowerCase().includes('black')
 	)
 		return 'black';
@@ -179,7 +281,9 @@ function inferredEnPassant(
 			'abcdefgh'.indexOf(previousSquare[0]) -
 				'abcdefgh'.indexOf(square[0])
 		);
-		const rankDelta = Math.abs(Number(previousSquare[1]) - Number(square[1]));
+		const rankDelta = Math.abs(
+			Number(previousSquare[1]) - Number(square[1])
+		);
 		if (fileDelta === 0 && rankDelta === 2)
 			return `${square[0]}${(Number(previousSquare[1]) + Number(square[1])) / 2}`;
 	}
@@ -187,13 +291,27 @@ function inferredEnPassant(
 }
 
 function moveCount(elements: Element[]): number {
-	const plies = elements
-		.map((element) => Number(element.getAttribute('data-ply')))
-		.filter(Number.isFinite);
+	const plies = elements.flatMap((element) => {
+		const value = element.getAttribute('data-ply');
+		return value && /^\d+$/.test(value) ? [Number(value)] : [];
+	});
 	if (plies.length) return Math.max(...plies) + 1;
-	const moves = elements.filter((element) =>
-		element.matches('.move-list .move, .move-list-row .move')
+	const moves = elements.filter(
+		(element) =>
+			hasClassToken(element, 'white-move') ||
+			hasClassToken(element, 'black-move') ||
+			hasClassToken(element, 'node') ||
+			element.hasAttribute('data-node')
 	);
+	const selected = moves.find(
+		(element) =>
+			hasClassToken(element, 'selected') ||
+			element.getAttribute('aria-current') === 'true'
+	);
+	if (selected && hasClassToken(selected, 'white-move'))
+		return moves.indexOf(selected) * 2 + 1;
+	if (selected && hasClassToken(selected, 'black-move'))
+		return moves.indexOf(selected) * 2 + 2;
 	return moves.length;
 }
 
@@ -202,57 +320,88 @@ function directFen(elements: Element[]): string | null {
 	return normalizeFen(value ?? '');
 }
 
+function documentOffset(document: Document): [number, number] {
+	let x = 0;
+	let y = 0;
+	let current = document;
+	while (current.defaultView) {
+		let frame: Element | null;
+		try {
+			frame = current.defaultView.frameElement;
+		} catch {
+			break;
+		}
+		if (!frame || frame.nodeType !== 1) break;
+		const frameElement = frame as HTMLElement;
+		const rect = frameElement.getBoundingClientRect();
+		x += rect.left + frameElement.clientLeft;
+		y += rect.top + frameElement.clientTop;
+		current = frameElement.ownerDocument;
+	}
+	return [x, y];
+}
+
 function detectBoard(
 	document: Document,
 	previousFen: string | null
 ): DetectedBoard | null {
 	const elements = elementsOf(document);
-	const candidates = elements.filter((element) =>
-		element.matches(boardSelectors)
-	);
-	const pieces = elements.filter((element) =>
-		element.matches(pieceSelectors)
-	);
-	const squares = pieces.flatMap((element) => {
-		const piece = pieceCode(element);
-		const square = squareOf(element);
-		return piece && square ? [{ piece, square }] : [];
-	});
+	const candidates = elements.filter(isBoardCandidate);
+	const pieces = elements.filter(isPieceElement);
 	const board = candidates
-		.map((element) => ({
-			element: element as HTMLElement,
-			rect: element.getBoundingClientRect(),
-			score: pieces.filter((piece) => belongsToBoard(element as HTMLElement, piece))
-				.length,
-		}))
+		.map((element) => {
+			const associated = elements.filter((item) =>
+				belongsToBoard(element as HTMLElement, item)
+			);
+			const rect = element.getBoundingClientRect();
+			return {
+				element: element as HTMLElement,
+				rect,
+				associated,
+				fen: directFen(associated),
+				score: pieces.filter((piece) =>
+					belongsToBoard(element as HTMLElement, piece)
+				).length,
+			};
+		})
 		.filter(
-			({ rect, score }) =>
-				rect.width >= 160 &&
-				rect.height >= 160 &&
-				Math.abs(rect.width - rect.height) <= Math.max(rect.width, rect.height) * 0.08 &&
-				score >= 2
+			({ rect, score, fen }) =>
+				rect.width >= 80 &&
+				rect.height >= 80 &&
+				Math.abs(rect.width - rect.height) <=
+					Math.max(rect.width, rect.height) * 0.2 &&
+				(score >= 2 || Boolean(fen))
 		)
 		.sort(
 			(a, b) =>
 				b.score - a.score ||
 				b.rect.width * b.rect.height - a.rect.width * a.rect.height
-		)[0]?.element;
+		)[0];
 	if (!board) return null;
 
-	const orientation = orientationOf(board, elements);
-	const normalized = squares.map(({ piece, square }) => ({
-		piece,
-		square,
-	}));
-	const boardMap = new Map(normalized.map(({ square, piece }) => [square, piece]));
-	const direct = directFen(elements);
+	const { element: boardElement, associated } = board;
+	const piecesInBoard = associated.filter(isPieceElement);
+	const squares = piecesInBoard.flatMap((element) => {
+		const piece = pieceCode(element);
+		const square = squareOf(element);
+		return piece && square ? [{ piece, square }] : [];
+	});
+	const orientation = orientationOf(boardElement, associated);
+	const normalized = squares;
+	const boardMap = new Map(
+		normalized.map(({ square, piece }) => [square, piece])
+	);
+	const direct = board.fen;
+	const [offsetX, offsetY] = documentOffset(boardElement.ownerDocument);
 	if (direct) {
 		const side = direct.split(/\s+/)[1] as ChessSide;
 		const signature = direct.split(/\s+/)[0];
 		const fields = direct.split(/\s+/);
 		return {
-			board,
+			board: boardElement,
 			orientation,
+			offsetX,
+			offsetY,
 			squares: normalized,
 			side,
 			castling: fields[2],
@@ -265,20 +414,22 @@ function detectBoard(
 	}
 
 	const plyCount = moveCount(elements);
-	const explicitSide =
-		attrOf(elements, [
-			'data-turn',
-			'data-side-to-move',
-			'data-active-color',
-			'data-player-turn',
-		])?.toLowerCase();
+	const explicitSide = attrOf(elements, [
+		'data-turn',
+		'data-side-to-move',
+		'data-active-color',
+		'data-player-turn',
+	])?.toLowerCase();
 	const side =
-		(explicitSide?.startsWith('w') ? 'w' : explicitSide?.startsWith('b') ? 'b' : null) ??
+		(explicitSide?.startsWith('w')
+			? 'w'
+			: explicitSide?.startsWith('b')
+				? 'b'
+				: null) ??
+		chessComTurn(elements, boardElement, orientation) ??
 		sideFromText(attrOf(elements, ['aria-label'])) ??
 		(plyCount > 0 ? (plyCount % 2 === 0 ? 'w' : 'b') : null) ??
-		(previousFen
-			? (previousFen.split(/\s+/)[1] === 'w' ? 'b' : 'w')
-			: 'w');
+		(previousFen ? (previousFen.split(/\s+/)[1] === 'w' ? 'b' : 'w') : 'w');
 	const fen = fenFromSquares(normalized, {
 		orientation,
 		side,
@@ -289,8 +440,10 @@ function detectBoard(
 	});
 	if (!fen) return null;
 	return {
-		board,
+		board: boardElement,
 		orientation,
+		offsetX,
+		offsetY,
 		squares: normalized,
 		side,
 		castling: fen.split(/\s+/)[2],
@@ -309,14 +462,9 @@ function squarePoint(
 ): [number, number] {
 	const file = 'abcdefgh'.indexOf(square[0]);
 	const rank = Number(square[1]);
-	const x =
-		orientation === 'white' ? file + 0.5 : 7 - file + 0.5;
-	const y =
-		orientation === 'white' ? 8 - rank + 0.5 : rank - 0.5;
-	return [
-		rect.left + (x * rect.width) / 8,
-		rect.top + (y * rect.height) / 8,
-	];
+	const x = orientation === 'white' ? file + 0.5 : 7 - file + 0.5;
+	const y = orientation === 'white' ? 8 - rank + 0.5 : rank - 0.5;
+	return [rect.left + (x * rect.width) / 8, rect.top + (y * rect.height) / 8];
 }
 
 export class ChessAnalyzer {
@@ -353,8 +501,8 @@ export class ChessAnalyzer {
 		this.toggle.title = 'Chess.com Chess Analyzer';
 		this.toggle.setAttribute('aria-label', 'Chess.com Chess Analyzer');
 		this.toggle.setAttribute('aria-expanded', 'false');
-		this.toggle.innerHTML = '<i class="fas fa-chess-knight" aria-hidden="true"></i>';
-		document.getElementById('pr-sj')?.append(this.toggle);
+		this.toggle.textContent = 'Analyzer';
+		document.getElementById('omnibar-reload')?.after(this.toggle);
 
 		this.panel = document.createElement('section');
 		this.panel.id = 'chess-analyzer';
@@ -406,9 +554,13 @@ export class ChessAnalyzer {
 		document.body.append(this.panel);
 
 		this.status = this.panel.querySelector('#chess-analyzer-status')!;
-		this.evaluation = this.panel.querySelector('#chess-analyzer-evaluation')!;
+		this.evaluation = this.panel.querySelector(
+			'#chess-analyzer-evaluation'
+		)!;
 		this.bestMove = this.panel.querySelector('#chess-analyzer-best')!;
-		this.variations = this.panel.querySelector('#chess-analyzer-variations')!;
+		this.variations = this.panel.querySelector(
+			'#chess-analyzer-variations'
+		)!;
 		this.fenInput = this.panel.querySelector('#chess-analyzer-fen')!;
 		this.depth = this.panel.querySelector('#chess-analyzer-depth')!;
 		this.bar = this.panel.querySelector('.chess-evaluation-bar span')!;
@@ -519,7 +671,9 @@ export class ChessAnalyzer {
 			return;
 		}
 		if (line.startsWith('bestmove ')) {
-			this.status.textContent = this.enabled ? 'Analysis complete' : 'Stopped';
+			this.status.textContent = this.enabled
+				? 'Analysis complete'
+				: 'Stopped';
 			this.renderAnalysis();
 		}
 	}
@@ -570,7 +724,12 @@ export class ChessAnalyzer {
 				childList: true,
 				subtree: true,
 				attributes: true,
-				attributeFilter: ['class', 'data-fen', 'data-position', 'data-turn'],
+				attributeFilter: [
+					'class',
+					'data-fen',
+					'data-position',
+					'data-turn',
+				],
 			});
 		}
 	}
@@ -585,7 +744,10 @@ export class ChessAnalyzer {
 		this.evaluation.textContent = evaluation;
 		this.bestMove.textContent = `Best move: ${best?.pv[0] ?? '-'}`;
 		const score = evaluationForWhite(best, side);
-		const percent = Math.max(4, Math.min(96, 50 + 50 * Math.tanh(score / 400)));
+		const percent = Math.max(
+			4,
+			Math.min(96, 50 + 50 * Math.tanh(score / 400))
+		);
 		this.bar.style.height = `${percent}%`;
 		this.variations.replaceChildren(
 			...variations.map((variation, index) => {
@@ -608,7 +770,13 @@ export class ChessAnalyzer {
 			this.clearArrows();
 			return;
 		}
-		const rect = this.board.board.getBoundingClientRect();
+		const bounds = this.board.board.getBoundingClientRect();
+		const rect = new DOMRect(
+			bounds.left + this.board.offsetX,
+			bounds.top + this.board.offsetY,
+			bounds.width,
+			bounds.height
+		);
 		if (rect.width < 160 || rect.height < 160) {
 			this.clearArrows();
 			return;
@@ -698,8 +866,14 @@ export class ChessAnalyzer {
 		});
 		header.addEventListener('pointermove', (event) => {
 			if (!header.hasPointerCapture(event.pointerId)) return;
-			const maxLeft = Math.max(8, window.innerWidth - this.panel.offsetWidth - 8);
-			const maxTop = Math.max(8, window.innerHeight - this.panel.offsetHeight - 8);
+			const maxLeft = Math.max(
+				8,
+				window.innerWidth - this.panel.offsetWidth - 8
+			);
+			const maxTop = Math.max(
+				8,
+				window.innerHeight - this.panel.offsetHeight - 8
+			);
 			this.panel.style.left = `${Math.max(8, Math.min(maxLeft, left + event.clientX - startX))}px`;
 			this.panel.style.top = `${Math.max(8, Math.min(maxTop, top + event.clientY - startY))}px`;
 			this.panel.style.right = 'auto';

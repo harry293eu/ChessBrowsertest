@@ -46,8 +46,7 @@ export function isValidFen(value: string): boolean {
 	if (!['w', 'b'].includes(fields[1])) return false;
 	if (!/^(-|K?Q?k?q?)$/.test(fields[2])) return false;
 	if (!/^(-|[a-h][36])$/.test(fields[3])) return false;
-	if (!/^\d+$/.test(fields[4]) || !/^[1-9]\d*$/.test(fields[5]))
-		return false;
+	if (!/^\d+$/.test(fields[4]) || !/^[1-9]\d*$/.test(fields[5])) return false;
 	return true;
 }
 
@@ -68,8 +67,7 @@ export function fenFromSquares(
 	for (const item of squares) {
 		if (!/^[a-h][1-8]$/.test(item.square)) continue;
 		const piece = item.piece.length === 1 ? item.piece : item.piece[1];
-		if (!piece || !pieces.has(piece.toLowerCase()))
-			continue;
+		if (!piece || !pieces.has(piece.toLowerCase())) continue;
 		const color = item.piece[0]?.toLowerCase();
 		board.set(
 			item.square,
@@ -130,7 +128,9 @@ export function parseUciInfo(line: string): EngineVariation | null {
 	};
 }
 
-export function formatEvaluation(variation: EngineVariation | undefined): string {
+export function formatEvaluation(
+	variation: EngineVariation | undefined
+): string {
 	if (!variation) return 'Waiting';
 	if (variation.mate !== null)
 		return `M${Math.abs(variation.mate)}${variation.mate < 0 ? ' (black)' : ''}`;
@@ -154,4 +154,18 @@ export function evaluationForWhite(
 export function moveToSquares(move: string): [string, string] | null {
 	if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(move)) return null;
 	return [move.slice(0, 2), move.slice(2, 4)];
+}
+
+export function chessComSquare(value: string): string | null {
+	const match = /^square-([1-8])([1-8])$/.exec(value);
+	if (!match) return null;
+	return `${'abcdefgh'[Number(match[1]) - 1]}${match[2]}`;
+}
+
+export function chessComClockSide(
+	isBottomClock: boolean,
+	orientation: ChessOrientation
+): ChessSide {
+	if (orientation === 'black') return isBottomClock ? 'b' : 'w';
+	return isBottomClock ? 'w' : 'b';
 }
